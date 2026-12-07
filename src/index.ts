@@ -1,13 +1,39 @@
 import express from "express";
 import { z } from "zod";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 
 const app = express();
 app.use(express.json());
 
 type Task = { id: number; title: string; done: boolean };
 
-const tasks: Task[] = [];
-let nextId = 1;
+// --- Day 2: JSON file persistence (data/tasks.json) ---
+const dataDir = join(dirname(fileURLToPath(import.meta.url)), "..", "data");
+const dataFile = join(dataDir, "tasks.json");
+
+function loadTasks(): { tasks: Task[]; nextId: number } {
+  try {
+    if (!existsSync(dataFile)) return { tasks: [], nextId: 1 };
+    const raw = JSON.parse(readFileSync(dataFile, "utf-8")) as {
+      tasks: Task[];
+      nextId: number;
+    };
+    return { tasks: raw.tasks ?? [], nextId: raw.nextId ?? 1 };
+  } catch {
+    return { tasks: [], nextId: 1 };
+  }
+}
+
+function saveTasks() {
+  mkdirSync(dataDir, { recursive: true });
+  writeFileSync(dataFile, JSON.stringify({ tasks, nextId }, null, 2));
+}
+
+const { tasks, nextId: loadedNextId } = loadTasks();
+const taskList: Task[] = tasks;
+let nextId = loadedNextId;
 
 const taskInput = z.object({
   title: z.string().min(1, "title is required"),
@@ -19,11 +45,11 @@ app.get("/health", (_req, res) => {
 });
 
 app.get("/tasks", (_req, res) => {
-  res.json(tasks);
+  res.json(taskList);
 });
 
 app.get("/tasks/:id", (req, res) => {
-  const task = tasks.find((t) => t.id === Number(req.params.id));
+  const task = taskList.find((t) => t.id === Number(req.params.id));
   if (!task) return res.status(404).json({ error: "task not found" });
   res.json(task);
 });
@@ -34,16 +60,48 @@ app.post("/tasks", (req, res) => {
     return res.status(400).json({ error: parsed.error.issues });
   }
   const task: Task = { id: nextId++, ...parsed.data };
-  tasks.push(task);
+  taskList.push(task);
+  saveTasks();
   res.status(201).json(task);
 });
 
+// Day 2: update a task
+app.put("/tasks/:id", (req, res) => {
+  const parsed = taskInput.safeParse(req.body);
+  if (!parsed.success) {
+    return res.status(400).json({ error: parsed.error.issues });
+  }
+  const task = taskList.find((t) => t.id === Number(req.params.id));
+  if (!task) return res.status(404).json({ error: "task not found" });
+  task.title = parsed.data.title;
+  task.done = parsed.data.done;
+  saveTasks();
+  res.json(task);
+});
+
 app.delete("/tasks/:id", (req, res) => {
-  const index = tasks.findIndex((t) => t.id === Number(req.params.id));
+  const index = taskList.findIndex((t) => t.id === Number(req.params.id));
   if (index === -1) return res.status(404).json({ error: "task not found" });
-  tasks.splice(index, 1);
+  taskList.splice(index, 1);
+  saveTasks();
   res.status(204).send();
 });
+
+// Day 2: central error handler (bad JSON body -> 400, everything else -> 500)
+app.use(
+  (
+    err: Error & { type?: string },
+    _req: express.Request,
+    res: express.Response,
+    _next: express.NextFunction,
+  ) => {
+    if (err.type === "entity.parse.failed") {
+      return res.status(400).json({ error: "invalid JSON body" });
+    }
+    console.error(err);
+    res.status(500).json({ error: "internal server error" });
+  },
+);
 
 const PORT = Number(process.env.PORT ?? 3000);
 app.listen(PORT, () => {
