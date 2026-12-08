@@ -6,6 +6,16 @@ import { fileURLToPath } from "node:url";
 
 const app = express();
 app.use(express.json());
+// --- Day 3: request logger (method, path, status, ms) ---
+app.use((req, res, next) => {
+  const start = Date.now();
+  res.on("finish", () => {
+    console.log(
+      `${req.method} ${req.path} ${res.statusCode} ${Date.now() - start}ms`,
+    );
+  });
+  next();
+});
 
 type Task = { id: number; title: string; done: boolean };
 
@@ -44,7 +54,11 @@ app.get("/health", (_req, res) => {
   res.json({ status: "ok" });
 });
 
-app.get("/tasks", (_req, res) => {
+  // Day 3: optional ?done=true|false filter
+app.get("/tasks", (req, res) => {
+  const done = req.query.done;
+  if (done === "true") return res.json(taskList.filter((t) => t.done));
+  if (done === "false") return res.json(taskList.filter((t) => !t.done));
   res.json(taskList);
 });
 
@@ -87,7 +101,12 @@ app.delete("/tasks/:id", (req, res) => {
   res.status(204).send();
 });
 
-// Day 2: central error handler (bad JSON body -> 400, everything else -> 500)
+// Day 3: JSON 404 for unknown routes (before the error handler)
+app.use((_req, res) => {
+  res.status(404).json({ error: "route not found" });
+});
+
+  // Day 2: central error handler (bad JSON body -> 400, everything else -> 500)
 app.use(
   (
     err: Error & { type?: string },
