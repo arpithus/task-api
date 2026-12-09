@@ -109,7 +109,6 @@ app.patch("/tasks/:id", (req, res) => {
   saveTasks();
   res.json(task);
 });
-  
 
 app.delete("/tasks/:id", (req, res) => {
   const index = taskList.findIndex((t) => t.id === Number(req.params.id));
