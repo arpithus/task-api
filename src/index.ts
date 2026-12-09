@@ -46,9 +46,12 @@ const taskList: Task[] = tasks;
 let nextId = loadedNextId;
 
 const taskInput = z.object({
-  title: z.string().min(1, "title is required"),
+  title: z.string().trim().min(1, "title is required"),
   done: z.boolean().optional().default(false),
 });
+
+// Day 4: partial schema for PATCH — every field optional
+const taskPatchInput = taskInput.partial();
 
 app.get("/health", (_req, res) => {
   res.json({ status: "ok" });
@@ -92,6 +95,21 @@ app.put("/tasks/:id", (req, res) => {
   saveTasks();
   res.json(task);
 });
+
+// Day 4: partial update — only the fields sent are changed
+app.patch("/tasks/:id", (req, res) => {
+  const parsed = taskPatchInput.safeParse(req.body);
+  if !(parsed.success) {
+    return res.status(400).json({ error: parsed.error.issues });
+  }
+  const task = taskList.find((t) => t.id === Number(req.params.id));
+  if (!task) return res.status(404).json({ error: "task not found" });
+  if (parsed.data.title !== undefined) task.title = parsed.data.title;
+  if (parsed.data.done !== undefined) task.done = parsed.data.done;
+  saveTasks();
+  res.json(task);
+});
+  
 
 app.delete("/tasks/:id", (req, res) => {
   const index = taskList.findIndex((t) => t.id === Number(req.params.id));
