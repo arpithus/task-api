@@ -57,12 +57,37 @@ app.get("/health", (_req, res) => {
   res.json({ status: "ok" });
 });
 
-  // Day 3: optional ?done=true|false filter
+// Day 3: optional ?done=true|false filter
+// Day 5: pagination — ?limit= & ?offset=, both non-negative integers.
+// limit=0 returns [] (not everything), negative/non-integer values are a 400.
 app.get("/tasks", (req, res) => {
   const done = req.query.done;
-  if (done === "true") return res.json(taskList.filter((t) => t.done));
-  if (done === "false") return res.json(taskList.filter((t) => !t.done));
-  res.json(taskList);
+  let list = taskList;
+  if (done === "true") list = list.filter((t) => t.done);
+  else if (done === "false") list = list.filter((t) => !t.done);
+
+  const limitRaw = req.query.limit;
+  const offsetRaw = req.query.offset;
+  const limit = limitRaw === undefined ? undefined : Number(limitRaw);
+  const offset = offsetRaw === undefined ? 0 : Number(offsetRaw);
+  const badLimit =
+    limitRaw !== undefined &&
+    (typeof limitRaw !== "string" ||
+      limitRaw.trim() === "" ||
+      !Number.isInteger(limit) ||
+      (limit as number) < 0);
+  const badOffset =
+    offsetRaw !== undefined &&
+    (typeof offsetRaw !== "string" ||
+      offsetRaw.trim() === "" ||
+      !Number.isInteger(offset) ||
+      offset < 0);
+  if (badLimit || badOffset) {
+    return res
+      .status(400)
+      .json({ error: "limit and offset must be non-negative integers" });
+  }
+  res.json(list.slice(offset, limit === undefined ? undefined : offset + limit));
 });
 
 app.get("/tasks/:id", (req, res) => {
@@ -99,7 +124,7 @@ app.put("/tasks/:id", (req, res) => {
 // Day 4: partial update — only the fields sent are changed
 app.patch("/tasks/:id", (req, res) => {
   const parsed = taskPatchInput.safeParse(req.body);
-  if !(parsed.success) {
+  if (!parsed.success) {
     return res.status(400).json({ error: parsed.error.issues });
   }
   const task = taskList.find((t) => t.id === Number(req.params.id));
@@ -123,7 +148,7 @@ app.use((_req, res) => {
   res.status(404).json({ error: "route not found" });
 });
 
-  // Day 2: central error handler (bad JSON body -> 400, everything else -> 500)
+// Day 2: central error handler (bad JSON body -> 400, everything else -> 500)
 app.use(
   (
     err: Error & { type?: string },
