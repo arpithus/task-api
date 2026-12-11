@@ -66,6 +66,30 @@ app.get("/tasks", (req, res) => {
   if (done === "true") list = list.filter((t) => t.done);
   else if (done === "false") list = list.filter((t) => !t.done);
 
+  // Day 6: ?q= title search (case-insensitive substring),
+  // ?sort=id|title with ?order=asc|desc — applied before pagination.
+  const q = req.query.q;
+  if (q !== undefined) {
+    if (typeof q !== "string") {
+      return res.status(400).json({ error: "q must be a string" });
+    }
+    const needle = q.trim().toLowerCase();
+    if (needle) list = list.filter((t) => t.title.toLowerCase().includes(needle));
+  }
+
+  const sort = req.query.sort ?? "id";
+  const order = req.query.order ?? "asc";
+  if (sort !== "id" && sort !== "title") {
+    return res.status(400).json({ error: "sort must be 'id' or 'title'" });
+  }
+  if (order !== "asc" && order !== "desc") {
+    return res.status(400).json({ error: "order must be 'asc' or 'desc'" });
+  }
+  const dir = order === "desc" ? -1 : 1;
+  list = [...list].sort((a, b) =>
+    sort === "title" ? dir * a.title.localeCompare(b.title) : dir * (a.id - b.id),
+  );
+
   const limitRaw = req.query.limit;
   const offsetRaw = req.query.offset;
   const limit = limitRaw === undefined ? undefined : Number(limitRaw);
