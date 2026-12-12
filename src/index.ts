@@ -17,7 +17,14 @@ app.use((req, res, next) => {
   next();
 });
 
-type Task = { id: number; title: string; done: boolean };
+// Day 7: createdAt/updatedAt timestamps (ISO strings)
+type Task = {
+  id: number;
+  title: string;
+  done: boolean;
+  createdAt: string;
+  updatedAt: string;
+};
 
 // --- Day 2: JSON file persistence (data/tasks.json) ---
 const dataDir = join(dirname(fileURLToPath(import.meta.url)), "..", "data");
@@ -30,7 +37,16 @@ function loadTasks(): { tasks: Task[]; nextId: number } {
       tasks: Task[];
       nextId: number;
     };
-    return { tasks: raw.tasks ?? [], nextId: raw.nextId ?? 1 };
+    // Backfill timestamps for tasks saved before Day 7.
+    const loadedAt = new Date().toISOString();
+    return {
+      tasks: (raw.tasks ?? []).map((task) => ({
+        createdAt: loadedAt,
+        updatedAt: loadedAt,
+        ...task,
+      })),
+      nextId: raw.nextId ?? 1,
+    };
   } catch {
     return { tasks: [], nextId: 1 };
   }
@@ -125,7 +141,13 @@ app.post("/tasks", (req, res) => {
   if (!parsed.success) {
     return res.status(400).json({ error: parsed.error.issues });
   }
-  const task: Task = { id: nextId++, ...parsed.data };
+  const now = new Date().toISOString();
+  const task: Task = {
+    id: nextId++,
+    ...parsed.data,
+    createdAt: now,
+    updatedAt: now,
+  };
   taskList.push(task);
   saveTasks();
   res.status(201).json(task);
@@ -141,6 +163,7 @@ app.put("/tasks/:id", (req, res) => {
   if (!task) return res.status(404).json({ error: "task not found" });
   task.title = parsed.data.title;
   task.done = parsed.data.done;
+  task.updatedAt = new Date().toISOString();
   saveTasks();
   res.json(task);
 });
@@ -155,6 +178,7 @@ app.patch("/tasks/:id", (req, res) => {
   if (!task) return res.status(404).json({ error: "task not found" });
   if (parsed.data.title !== undefined) task.title = parsed.data.title;
   if (parsed.data.done !== undefined) task.done = parsed.data.done;
+  task.updatedAt = new Date().toISOString();
   saveTasks();
   res.json(task);
 });
