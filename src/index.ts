@@ -35,11 +35,6 @@ type Task = {
 const dataDir = join(dirname(fileURLToPath(import.meta.url)), "..", "data");
 const dataFile = join(dataDir, "tasks.json");
 
-function saveTasks() {
-  mkdirSync(dataDir, { recursive: true });
-  writeFileSync(dataFile, JSON.stringify({ tasks, nextId }, null, 2));
-}
-
 function loadTasks(): { tasks: Task[]; nextId: number } {
   try {
     if (!existsSync(dataFile)) return { tasks: [], nextId: 1 };
@@ -64,10 +59,15 @@ function loadTasks(): { tasks: Task[]; nextId: number } {
   }
 }
 
+function saveTasks() {
+  mkdirSync(dataDir, { recursive: true });
+  writeFileSync(dataFile, JSON.stringify({ tasks: taskList, nextId }, null, 2));
+}
+
 const { tasks, nextId: loadedNextId } = loadTasks();
+const taskList: Task[] = tasks;
 let nextId = loadedNextId;
 
-// --- Day 4: Zod validation schemas ---
 const taskInput = z.object({
   title: z.string().trim().min(1, "title is required"),
   done: z.boolean().optional().default(false),
@@ -83,21 +83,18 @@ const taskPatchInput = z.object({
   priority: z.enum(priorities).optional(),
 });
 
-app.get("/", (_req, res) => {
-  res.json({ message: "task-api is running" });
-});
-
 app.get("/health", (_req, res) => {
   res.json({ status: "ok" });
 });
 
+// Day 3: optional ?done=true|false filter on GET /tasks
+// Day 5: pagination — ?limit=N&offset=M, plus total count in the response.
+// limit=0 is allowed and means "no limit" (returns everything from offset).
 app.get("/tasks", (req, res) => {
-  let taskList = tasks;
-
-  // Day 5: ?done=true|false filter
   const done = req.query.done;
-  if (done === "true") taskList = taskList.filter((t) => t.done);
-  else if (done === "false") taskList = taskList.filter((t) => !t.done);
+  let list = taskList;
+  if (done === "true") list = list.filter((t) => t.done);
+  else if (done === "false") list = list.filter((t) => !t.done);
 
   // Day 8: ?priority=low|medium|high filter; anything else is a 400.
   const priority = req.query.priority;
@@ -107,81 +104,88 @@ app.get("/tasks", (req, res) => {
         .status(400)
         .json({ error: "priority must be 'low', 'medium' or 'high'" });
     }
-    taskList = taskList.filter((t) => t.priority === priority);
+    list = list.filter((t) => t.priority === priority);
   }
 
-  // Day 6: ?q=text — case-insensitive search on title
+  // Day 6: ?q= search on title (case-insensitive substring), applied after done
+  // Day 6: ?sort=id|title (default id) & ?order=asc|desc (default asc)
   const q = req.query.q;
-  if (typeof q === "string" && q.length > 0) {
-    const needle = q.toLowerCase();
-    taskList = taskList.filter((t) => t.title.toLowerCase().includes(needle));
+  if (q !== undefined) {
+    if (typeof q !== "string") {
+      return res.status(400).json({ error: "q must be a string" });
+    }
+    const needle = q.trim().toLowerCase();
+    if (needle) list = list.filter((t) => t.title.toLowerCase().includes(needle));
   }
 
-  // Day 6: ?sort=title|id & ?order=asc|desc
-  const sort = req.query.sort;
-  const order = req.query.order;
-  if (sort === "title" || sort === "id") {
-    const direction = order === "desc" ? -1 : 1;
-    taskList = [...taskList].sort((a, b) => {
-      if (sort === "title") return a.title.localeCompare(b.title) * direction;
-      return (a.id - b.id) * direction;
-    });
+  const sort = req.query.sort ?? "id";
+  const order = req.query.order ?? "asc";
+  if (sort !== "id" && sort !== "title") {
+    return res.status(400).json({ error: "sort must be 'id' or 'title'" });
   }
+  if (order !== "asc" && order !== "desc") {
+    return res.status(400).json({ error: "order must be 'asc' or 'desc'" });
+  }
+  const dir = order === "desc" ? -1 : 1;
+  list = [...list].sort((a, b) =>
+    sort === "title" ? a.title.localeCompare(b.title) * dir : (a.id - b.id) * dir,
+  );
 
-  // Day 6: ?limit & ?offset pagination (total = count before paging)
-  const total = taskList.length;
-  const parsedLimit = Number(req.query.limit);
-  const parsedOffset = Number(req.query.offset);
-  const limit =
-    Number.isInteger(parsedLimit) && parsedLimit > 0 ? parsedLimit : total;
-  const offset =
-    Number.isInteger(parsedOffset) && parsedOffset > 0 ? parsedOffset : 0;
-  const page = taskList.slice(offset, offset + limit);
-
-  res.json({ tasks: page, total, limit, offset });
+  const limitRaw = req.query.limit;
+  const offsetRaw = req.query.offset;
+  const limit = limitRaw === undefined ? 0 : Number(limitRaw);
+  const offset = offsetRaw === undefined ? 0 : Number(offsetRaw);
+  const badLimit =
+    limitRaw !== undefined &&
+    (typeof limitRaw !== "string" ||
+      limitRaw.trim() === "" ||
+      !Number.isInteger(limit) ||
+      limit < 0);
+  const badOffset =
+    offsetRaw !== undefined &&
+    (typeof offsetRaw !== "string" ||
+      offsetRaw.trim() === "" ||
+      !Number.isInteger(offset) ||
+      offset < 0);
+  if (badLimit || badOffset) {
+    return res
+      .status(400)
+      .json({ error: "limit and offset must be non-negative integers" });
+  }
+  res.json(list.slice(offset, limit > 0 ? offset + limit : undefined));
 });
 
 app.get("/tasks/:id", (req, res) => {
-  const task = tasks.find((t) => t.id === Number(req.params.id));
-  if (!task) {
-    res.status(404).json({ error: "task not found" });
-    return;
-  }
+  const task = taskList.find((t) => t.id === Number(req.params.id));
+  if (!task) return res.status(404).json({ error: "task not found" });
   res.json(task);
 });
 
 app.post("/tasks", (req, res) => {
   const parsed = taskInput.safeParse(req.body);
   if (!parsed.success) {
-    res.status(400).json({ error: parsed.error.issues[0].message });
-    return;
+    return res.status(400).json({ error: parsed.error.issues });
   }
   const now = new Date().toISOString();
   const task: Task = {
     id: nextId++,
-    title: parsed.data.title,
-    done: parsed.data.done,
-    priority: parsed.data.priority,
+    ...parsed.data,
     createdAt: now,
     updatedAt: now,
   };
-  tasks.push(task);
+  taskList.push(task);
   saveTasks();
   res.status(201).json(task);
 });
 
-// Day 5: PUT /tasks/:id — full replacement
+// Day 2: update a task
 app.put("/tasks/:id", (req, res) => {
-  const task = tasks.find((t) => t.id === Number(req.params.id));
-  if (!task) {
-    res.status(404).json({ error: "task not found" });
-    return;
-  }
   const parsed = taskInput.safeParse(req.body);
   if (!parsed.success) {
-    res.status(400).json({ error: parsed.error.issues[0].message });
-    return;
+    return res.status(400).json({ error: parsed.error.issues });
   }
+  const task = taskList.find((t) => t.id === Number(req.params.id));
+  if (!task) return res.status(404).json({ error: "task not found" });
   task.title = parsed.data.title;
   task.done = parsed.data.done;
   task.priority = parsed.data.priority;
@@ -190,18 +194,14 @@ app.put("/tasks/:id", (req, res) => {
   res.json(task);
 });
 
-// Day 4: PATCH /tasks/:id — partial update, validated by Zod
+// Day 4: partial update — only the fields present are changed
 app.patch("/tasks/:id", (req, res) => {
-  const task = tasks.find((t) => t.id === Number(req.params.id));
-  if (!task) {
-    res.status(404).json({ error: "task not found" });
-    return;
-  }
   const parsed = taskPatchInput.safeParse(req.body);
   if (!parsed.success) {
-    res.status(400).json({ error: parsed.error.issues[0].message });
-    return;
+    return res.status(400).json({ error: parsed.error.issues });
   }
+  const task = taskList.find((t) => t.id === Number(req.params.id));
+  if (!task) return res.status(404).json({ error: "task not found" });
   if (parsed.data.title !== undefined) task.title = parsed.data.title;
   if (parsed.data.done !== undefined) task.done = parsed.data.done;
   if (parsed.data.priority !== undefined) task.priority = parsed.data.priority;
@@ -211,35 +211,35 @@ app.patch("/tasks/:id", (req, res) => {
 });
 
 app.delete("/tasks/:id", (req, res) => {
-  const index = tasks.findIndex((t) => t.id === Number(req.params.id));
-  if (index === -1) {
-    res.status(404).json({ error: "task not found" });
-    return;
-  }
-  tasks.splice(index, 1);
+  const index = taskList.findIndex((t) => t.id === Number(req.params.id));
+  if (index === -1) return res.status(404).json({ error: "task not found" });
+  taskList.splice(index, 1);
   saveTasks();
   res.status(204).send();
 });
 
-// Day 3: unknown routes -> 404 JSON
+// Day 3: JSON 404 for unknown routes (instead of Express HTML)
 app.use((_req, res) => {
-  res.status(404).json({ error: "not found" });
+  res.status(404).json({ error: "route not found" });
 });
 
-// Day 3: global error handler (e.g. malformed JSON body)
+// Day 2: central error handler — bad JSON gets a clean 400, rest 500
 app.use(
   (
-    err: Error,
+    err: Error & { type?: string },
     _req: express.Request,
     res: express.Response,
     _next: express.NextFunction,
   ) => {
+    if (err.type === "entity.parse.failed") {
+      return res.status(400).json({ error: "invalid JSON body" });
+    }
     console.error(err);
     res.status(500).json({ error: "internal server error" });
   },
 );
 
-const PORT = process.env.PORT ?? 3000;
+const PORT = Number(process.env.PORT) || 3000;
 app.listen(PORT, () => {
-  console.log(`Server running on http://localhost:${PORT}`);
+  console.log(`task-api listening on http://localhost:${PORT}`);
 });
