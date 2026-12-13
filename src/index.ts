@@ -17,11 +17,16 @@ app.use((req, res, next) => {
   next();
 });
 
+// Day 8: priority — a closed set of values, validated with a Zod enum
+const priorities = ["low", "medium", "high"] as const;
+type Priority = (typeof priorities)[number];
+
 // Day 7: createdAt/updatedAt timestamps (ISO strings)
 type Task = {
   id: number;
   title: string;
   done: boolean;
+  priority: Priority;
   createdAt: string;
   updatedAt: string;
 };
@@ -33,16 +38,18 @@ const dataFile = join(dataDir, "tasks.json");
 function loadTasks(): { tasks: Task[]; nextId: number } {
   try {
     if (!existsSync(dataFile)) return { tasks: [], nextId: 1 };
+    // Older files may miss fields added later, so tasks load as partials.
     const raw = JSON.parse(readFileSync(dataFile, "utf-8")) as {
-      tasks: Task[];
+      tasks: Array<Partial<Task> & Pick<Task, "id" | "title" | "done">>;
       nextId: number;
     };
-    // Backfill timestamps for tasks saved before Day 7.
+    // Backfill timestamps (pre-Day 7) and priority (pre-Day 8) on old tasks.
     const loadedAt = new Date().toISOString();
     return {
       tasks: (raw.tasks ?? []).map((task) => ({
         createdAt: loadedAt,
         updatedAt: loadedAt,
+        priority: "medium" as Priority,
         ...task,
       })),
       nextId: raw.nextId ?? 1,
@@ -52,86 +59,98 @@ function loadTasks(): { tasks: Task[]; nextId: number } {
   }
 }
 
+const store = loadTasks();
+const tasks: Task[] = store.tasks;
+let nextId = store.nextId;
+
 function saveTasks() {
   mkdirSync(dataDir, { recursive: true });
   writeFileSync(dataFile, JSON.stringify({ tasks, nextId }, null, 2));
 }
 
-const { tasks, nextId: loadedNextId } = loadTasks();
-const taskList: Task[] = tasks;
-let nextId = loadedNextId;
-
+// --- Day 4: Zod validation schemas ---
 const taskInput = z.object({
   title: z.string().trim().min(1, "title is required"),
   done: z.boolean().optional().default(false),
+  priority: z.enum(priorities).optional().default("medium"),
 });
 
-// Day 4: partial schema for PATCH — every field optional
-const taskPatchInput = taskInput.partial();
-
-app.get("/health", (_req, res) => {
-  res.json({ status: "ok" });
+// Day 4: partial schema for PATCH — every field optional.
+// Day 8: spelled out instead of taskInput.partial() so the create-time
+// defaults (done/priority) don't leak into a PATCH that omits them.
+const taskPatchInput = z.object({
+  title: z.string().trim().min(1, "title is required").optional(),
+  done: z.boolean().optional(),
+  priority: z.enum(priorities).optional(),
 });
 
-// Day 3: optional ?done=true|false filter
-// Day 5: pagination — ?limit= & ?offset=, both non-negative integers.
-// limit=0 returns [] (not everything), negative/non-integer values are a 400.
+// Day 4: id param must be a positive integer
+const idParam = z.coerce.number().int().positive();
+
+function parseId(raw: string) {
+  const parsed = idParam.safeParse(raw);
+  return parsed.success ? parsed.data : null;
+}
+
+app.get("/", (_req, res) => {
+  res.json({ message: "task-api is running" });
+});
+
 app.get("/tasks", (req, res) => {
+  let list = tasks;
+
+  // Day 5: ?done=true|false filter (exact values only, others ignored)
   const done = req.query.done;
-  let list = taskList;
   if (done === "true") list = list.filter((t) => t.done);
   else if (done === "false") list = list.filter((t) => !t.done);
 
-  // Day 6: ?q= title search (case-insensitive substring),
-  // ?sort=id|title with ?order=asc|desc — applied before pagination.
-  const q = req.query.q;
-  if (q !== undefined) {
-    if (typeof q !== "string") {
-      return res.status(400).json({ error: "q must be a string" });
+  // Day 8: ?priority=low|medium|high filter; anything else is a 400.
+  const priority = req.query.priority;
+  if (priority !== undefined) {
+    if (!priorities.includes(priority as Priority)) {
+      return res
+        .status(400)
+        .json({ error: "priority must be 'low', 'medium' or 'high'" });
     }
-    const needle = q.trim().toLowerCase();
-    if (needle) list = list.filter((t) => t.title.toLowerCase().includes(needle));
+    list = list.filter((t) => t.priority === priority);
   }
 
-  const sort = req.query.sort ?? "id";
-  const order = req.query.order ?? "asc";
-  if (sort !== "id" && sort !== "title") {
-    return res.status(400).json({ error: "sort must be 'id' or 'title'" });
+  // Day 6: ?search=text — case-insensitive substring match on title
+  const search = req.query.search;
+  if (typeof search === "string" && search.trim() !== "") {
+    const needle = search.trim().toLowerCase();
+    list = list.filter((t) => t.title.toLowerCase().includes(needle));
   }
-  if (order !== "asc" && order !== "desc") {
-    return res.status(400).json({ error: "order must be 'asc' or 'desc'" });
-  }
-  const dir = order === "desc" ? -1 : 1;
+
+  // Day 6: ?sort=title|id with ?order=asc|desc (defaults: id, asc)
+  const sort = req.query.sort === "title" ? "title" : "id";
+  const order = req.query.order === "desc" ? -1 : 1;
   list = [...list].sort((a, b) =>
-    sort === "title" ? dir * a.title.localeCompare(b.title) : dir * (a.id - b.id),
+    sort === "title"
+      ? a.title.localeCompare(b.title) * order
+      : (a.id - b.id) * order,
   );
 
-  const limitRaw = req.query.limit;
-  const offsetRaw = req.query.offset;
-  const limit = limitRaw === undefined ? undefined : Number(limitRaw);
-  const offset = offsetRaw === undefined ? 0 : Number(offsetRaw);
-  const badLimit =
-    limitRaw !== undefined &&
-    (typeof limitRaw !== "string" ||
-      limitRaw.trim() === "" ||
-      !Number.isInteger(limit) ||
-      (limit as number) < 0);
-  const badOffset =
-    offsetRaw !== undefined &&
-    (typeof offsetRaw !== "string" ||
-      offsetRaw.trim() === "" ||
-      !Number.isInteger(offset) ||
-      offset < 0);
-  if (badLimit || badOffset) {
-    return res
-      .status(400)
-      .json({ error: "limit and offset must be non-negative integers" });
-  }
-  res.json(list.slice(offset, limit === undefined ? undefined : offset + limit));
+  // Day 6: ?limit & ?offset pagination (limit clamped to 1..100)
+  const total = list.length;
+  const limit = Math.min(
+    100,
+    Math.max(1, Number.parseInt(String(req.query.limit ?? "20"), 10) || 20),
+  );
+  const offset = Math.max(
+    0,
+    Number.parseInt(String(req.query.offset ?? "0"), 10) || 0,
+  );
+  const page = list.slice(offset, offset + limit);
+
+  res.json({ tasks: page, total, limit, offset });
 });
 
 app.get("/tasks/:id", (req, res) => {
-  const task = taskList.find((t) => t.id === Number(req.params.id));
+  const id = parseId(req.params.id);
+  if (id === null)
+    return res.status(400).json({ error: "id must be a positive integer" });
+  const task = tasks.find((t) => t.id === id);
   if (!task) return res.status(404).json({ error: "task not found" });
   res.json(task);
 });
@@ -139,7 +158,7 @@ app.get("/tasks/:id", (req, res) => {
 app.post("/tasks", (req, res) => {
   const parsed = taskInput.safeParse(req.body);
   if (!parsed.success) {
-    return res.status(400).json({ error: parsed.error.issues });
+    return res.status(400).json({ error: z.prettifyError(parsed.error) });
   }
   const now = new Date().toISOString();
   const task: Task = {
@@ -148,71 +167,60 @@ app.post("/tasks", (req, res) => {
     createdAt: now,
     updatedAt: now,
   };
-  taskList.push(task);
+  tasks.push(task);
   saveTasks();
   res.status(201).json(task);
 });
 
-// Day 2: update a task
+// Day 5: PUT replaces a task (full body, same schema as POST)
 app.put("/tasks/:id", (req, res) => {
+  const id = parseId(req.params.id);
+  if (id === null)
+    return res.status(400).json({ error: "id must be a positive integer" });
+  const task = tasks.find((t) => t.id === id);
+  if (!task) return res.status(404).json({ error: "task not found" });
   const parsed = taskInput.safeParse(req.body);
   if (!parsed.success) {
-    return res.status(400).json({ error: parsed.error.issues });
+    return res.status(400).json({ error: z.prettifyError(parsed.error) });
   }
-  const task = taskList.find((t) => t.id === Number(req.params.id));
-  if (!task) return res.status(404).json({ error: "task not found" });
   task.title = parsed.data.title;
   task.done = parsed.data.done;
+  task.priority = parsed.data.priority;
   task.updatedAt = new Date().toISOString();
   saveTasks();
   res.json(task);
 });
 
-// Day 4: partial update — only the fields sent are changed
+// Day 4: PATCH updates only the fields that are present
 app.patch("/tasks/:id", (req, res) => {
+  const id = parseId(req.params.id);
+  if (id === null)
+    return res.status(400).json({ error: "id must be a positive integer" });
+  const task = tasks.find((t) => t.id === id);
+  if (!task) return res.status(404).json({ error: "task not found" });
   const parsed = taskPatchInput.safeParse(req.body);
   if (!parsed.success) {
-    return res.status(400).json({ error: parsed.error.issues });
+    return res.status(400).json({ error: z.prettifyError(parsed.error) });
   }
-  const task = taskList.find((t) => t.id === Number(req.params.id));
-  if (!task) return res.status(404).json({ error: "task not found" });
   if (parsed.data.title !== undefined) task.title = parsed.data.title;
   if (parsed.data.done !== undefined) task.done = parsed.data.done;
+  if (parsed.data.priority !== undefined) task.priority = parsed.data.priority;
   task.updatedAt = new Date().toISOString();
   saveTasks();
   res.json(task);
 });
 
 app.delete("/tasks/:id", (req, res) => {
-  const index = taskList.findIndex((t) => t.id === Number(req.params.id));
+  const id = parseId(req.params.id);
+  if (id === null)
+    return res.status(400).json({ error: "id must be a positive integer" });
+  const index = tasks.findIndex((t) => t.id === id);
   if (index === -1) return res.status(404).json({ error: "task not found" });
-  taskList.splice(index, 1);
+  tasks.splice(index, 1);
   saveTasks();
   res.status(204).send();
 });
 
-// Day 3: JSON 404 for unknown routes (before the error handler)
-app.use((_req, res) => {
-  res.status(404).json({ error: "route not found" });
-});
-
-// Day 2: central error handler (bad JSON body -> 400, everything else -> 500)
-app.use(
-  (
-    err: Error & { type?: string },
-    _req: express.Request,
-    res: express.Response,
-    _next: express.NextFunction,
-  ) => {
-    if (err.type === "entity.parse.failed") {
-      return res.status(400).json({ error: "invalid JSON body" });
-    }
-    console.error(err);
-    res.status(500).json({ error: "internal server error" });
-  },
-);
-
-const PORT = Number(process.env.PORT ?? 3000);
-app.listen(PORT, () => {
-  console.log(`task-api listening on http://localhost:${PORT}`);
+app.listen(3000, () => {
+  console.log("Server running on http://localhost:3000");
 });
