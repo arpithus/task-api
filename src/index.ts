@@ -61,7 +61,7 @@ function loadTasks(): { tasks: Task[]; nextId: number } {
 
 function saveTasks() {
   mkdirSync(dataDir, { recursive: true });
-  writeFileSync(dataFile, JSON.stringify({ tasks: taskList, nextId }, null, 2));
+  writeFileSync(dataFile, JSON.stringify({ tasks, nextId }, null, 2));
 }
 
 const { tasks, nextId: loadedNextId } = loadTasks();
@@ -87,9 +87,9 @@ app.get("/health", (_req, res) => {
   res.json({ status: "ok" });
 });
 
-// Day 3: optional ?done=true|false filter on GET /tasks
-// Day 5: pagination — ?limit=N&offset=M, plus total count in the response.
-// limit=0 is allowed and means "no limit" (returns everything from offset).
+// Day 3: optional ?done=true|false filter
+// Day 5: pagination — ?limit= & ?offset=, both non-negative integers.
+// limit=0 returns [] (not everything), negative/non-integer values are a 400.
 app.get("/tasks", (req, res) => {
   const done = req.query.done;
   let list = taskList;
@@ -107,8 +107,8 @@ app.get("/tasks", (req, res) => {
     list = list.filter((t) => t.priority === priority);
   }
 
-  // Day 6: ?q= search on title (case-insensitive substring), applied after done
-  // Day 6: ?sort=id|title (default id) & ?order=asc|desc (default asc)
+  // Day 6: ?q= title search (case-insensitive substring),
+  // ?sort=id|title with ?order=asc|desc — applied before pagination.
   const q = req.query.q;
   if (q !== undefined) {
     if (typeof q !== "string") {
@@ -128,19 +128,19 @@ app.get("/tasks", (req, res) => {
   }
   const dir = order === "desc" ? -1 : 1;
   list = [...list].sort((a, b) =>
-    sort === "title" ? a.title.localeCompare(b.title) * dir : (a.id - b.id) * dir,
+    sort === "title" ? dir * a.title.localeCompare(b.title) : dir * (a.id - b.id),
   );
 
   const limitRaw = req.query.limit;
   const offsetRaw = req.query.offset;
-  const limit = limitRaw === undefined ? 0 : Number(limitRaw);
+  const limit = limitRaw === undefined ? undefined : Number(limitRaw);
   const offset = offsetRaw === undefined ? 0 : Number(offsetRaw);
   const badLimit =
     limitRaw !== undefined &&
     (typeof limitRaw !== "string" ||
       limitRaw.trim() === "" ||
       !Number.isInteger(limit) ||
-      limit < 0);
+      (limit as number) < 0);
   const badOffset =
     offsetRaw !== undefined &&
     (typeof offsetRaw !== "string" ||
@@ -152,7 +152,7 @@ app.get("/tasks", (req, res) => {
       .status(400)
       .json({ error: "limit and offset must be non-negative integers" });
   }
-  res.json(list.slice(offset, limit > 0 ? offset + limit : undefined));
+  res.json(list.slice(offset, limit === undefined ? undefined : offset + limit));
 });
 
 app.get("/tasks/:id", (req, res) => {
@@ -194,7 +194,7 @@ app.put("/tasks/:id", (req, res) => {
   res.json(task);
 });
 
-// Day 4: partial update — only the fields present are changed
+// Day 4: partial update — only the fields sent are changed
 app.patch("/tasks/:id", (req, res) => {
   const parsed = taskPatchInput.safeParse(req.body);
   if (!parsed.success) {
@@ -218,12 +218,12 @@ app.delete("/tasks/:id", (req, res) => {
   res.status(204).send();
 });
 
-// Day 3: JSON 404 for unknown routes (instead of Express HTML)
+// Day 3: JSON 404 for unknown routes (before the error handler)
 app.use((_req, res) => {
   res.status(404).json({ error: "route not found" });
 });
 
-// Day 2: central error handler — bad JSON gets a clean 400, rest 500
+// Day 2: central error handler (bad JSON body -> 400, everything else -> 500)
 app.use(
   (
     err: Error & { type?: string },
@@ -239,7 +239,7 @@ app.use(
   },
 );
 
-const PORT = Number(process.env.PORT) || 3000;
+const PORT = Number(process.env.PORT ?? 3000);
 app.listen(PORT, () => {
   console.log(`task-api listening on http://localhost:${PORT}`);
 });
