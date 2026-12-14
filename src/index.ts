@@ -155,6 +155,18 @@ app.get("/tasks", (req, res) => {
   res.json(list.slice(offset, limit === undefined ? undefined : offset + limit));
 });
 
+// Day 9: aggregate counts — total, done/pending, and a breakdown by priority.
+// Registered before /tasks/:id so "stats" is not read as an id.
+app.get("/tasks/stats", (_req, res) => {
+  const byPriority: Record<Priority, number> = { low: 0, medium: 0, high: 0 };
+  let done = 0;
+  for (const task of taskList) {
+    byPriority[task.priority]++;
+    if (task.done) done++;
+  }
+  res.json({ total: taskList.length, done, pending: taskList.length - done, byPriority });
+});
+
 app.get("/tasks/:id", (req, res) => {
   const task = taskList.find((t) => t.id === Number(req.params.id));
   if (!task) return res.status(404).json({ error: "task not found" });
